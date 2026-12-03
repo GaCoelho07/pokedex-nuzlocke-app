@@ -739,13 +739,11 @@ async function start() {
 }
 
 start();
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js')
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`)
       .then(() => console.log('Pokédex preparada para uso offline.'))
-      .catch((error) =>
-        console.error('Erro ao registrar Service Worker:', error)
-      );
+      .catch((error) => console.error('Erro ao registrar Service Worker:', error));
   });
 }
