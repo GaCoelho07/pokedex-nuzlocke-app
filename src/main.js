@@ -1,4 +1,13 @@
 import './style.css';
+import {
+  getCaptureRecords,
+  getCaptureRecord,
+  saveCaptureRecord,
+  removeCaptureRecord,
+  getCaptureProgress,
+} from './captures.js';
+
+import { locationGroups } from './locations.js';
 
 const API = 'https://pokeapi.co/api/v2';
 
@@ -114,10 +123,14 @@ const abilityDescriptionsPt = {
 
 let pokemonList = [];
 let typeChart = {};
+let favorites = JSON.parse(localStorage.getItem('pokedex-favorites') || '[]');
 let selectedTypes = [];
 let searchText = '';
 let selectedPokemon = null;
 let currentTheme = localStorage.getItem('pokedex-theme') || 'classic';
+let currentView = 'pokedex';
+let selectedCaptureLocation = null;
+let captureSearchText = '';
 
 const CACHE_KEYS = {
   pokemon: 'pokedex-pokemon-v1',
@@ -464,8 +477,27 @@ function getFilteredPokemon() {
   });
 }
 
+function saveFavorites() {
+  localStorage.setItem('pokedex-favorites', JSON.stringify(favorites));
+}
+
+function toggleFavorite(pokemonId) {
+  if (favorites.includes(pokemonId)) {
+    favorites = favorites.filter((id) => id !== pokemonId);
+  } else {
+    favorites.push(pokemonId);
+  }
+
+  saveFavorites();
+}
+
+
 function renderPokemonCards() {
-  const filtered = getFilteredPokemon();
+  const showFavorites = !searchText.trim() && selectedTypes.length === 0;
+
+  const filtered = getFilteredPokemon().filter((pokemon) =>
+    !showFavorites || !favorites.includes(pokemon.id)
+  );
 
   if (!filtered.length) {
     return '<p class="empty">Nenhum Pokémon encontrado.</p>';
@@ -478,6 +510,13 @@ function renderPokemonCards() {
       <span class="pokemon-number">
         #${String(pokemon.id).padStart(3, '0')}
       </span>
+
+      <span class="favorite-star ${favorites.includes(pokemon.id) ? 'active' : ''}"
+        data-favorite="${pokemon.id}"
+        title="${favorites.includes(pokemon.id) ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}">
+        ${favorites.includes(pokemon.id) ? '★' : '☆'}
+      </span>
+
       <img src="${pokemon.image || ''}" alt="${pokemon.name}"
         loading="lazy">
       <strong>${pokemon.name.toUpperCase()}</strong>
@@ -488,6 +527,53 @@ function renderPokemonCards() {
   `
     )
     .join('');
+}
+
+
+function renderFavoriteCards() {
+  const favoritePokemon = pokemonList.filter((pokemon) =>
+    favorites.includes(pokemon.id)
+  );
+
+  if (!favoritePokemon.length) {
+    return '';
+  }
+
+  return `
+    <section class="pokemon-section favorites-section">
+      <div class="section-heading">
+        <h2>★ POKÉMON FAVORITOS</h2>
+        <span>${favoritePokemon.length} FAVORITOS</span>
+      </div>
+
+      <div class="pokemon-grid">
+        ${favoritePokemon
+          .map(
+            (pokemon) => `
+          <button class="pokemon-card" data-pokemon="${pokemon.id}">
+            <span class="pokemon-number">
+              #${String(pokemon.id).padStart(3, '0')}
+            </span>
+
+            <span class="favorite-star active"
+              data-favorite="${pokemon.id}"
+              title="Remover dos favoritos">
+              ★
+            </span>
+
+            <img src="${pokemon.image || ''}" alt="${pokemon.name}"
+              loading="lazy">
+            <strong>${pokemon.name.toUpperCase()}</strong>
+            <div class="card-types">
+              ${pokemon.types.map(typeBadge).join('')}
+            </div>
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
 }
 
 function renderDetails(pokemon) {
@@ -554,7 +640,367 @@ function renderDetails(pokemon) {
   `;
 }
 
+
+function renderCaptureForm() {
+  if (!selectedCaptureLocation) return '';
+
+  const location = locationGroups
+    .flatMap((group) => group.locations)
+    .find((item) => item.id === selectedCaptureLocation);
+
+  if (!location) return '';
+
+  const record = getCaptureRecord(location.id);
+
+  const selectedValue =
+    record?.result === 'missed'
+      ? 'Perdeu encontro'
+      : record?.pokemonName || '';
+
+  return `
+    <div class="capture-form-backdrop">
+      <form id="capture-form" class="capture-form">
+        <h2>${record ? 'EDITAR REGISTRO' : 'REGISTRAR ENCONTRO'}</h2>
+
+        <p class="capture-location-name">${location.name}</p>
+
+        <label for="capture-pokemon">Resultado do encontro</label>
+
+        <input
+          id="capture-pokemon"
+          name="pokemonName"
+          type="text"
+          list="pokemon-options"
+          placeholder="Pesquise ou escolha um Pokémon..."
+          value="${selectedValue}"
+          autocomplete="off"
+          required
+        >
+
+        <datalist id="pokemon-options">
+          <option value="Perdeu encontro"></option>
+          ${pokemonList.map((pokemon) => `
+            <option value="${pokemon.name.charAt(0).toUpperCase() + pokemon.name.slice(1)}"></option>
+          `).join('')}
+        </datalist>
+
+        <div class="capture-form-actions">
+          <button type="button" id="cancel-capture">
+            CANCELAR
+          </button>
+
+          ${
+            record
+              ? `<button type="button" id="delete-capture">EXCLUIR</button>`
+              : ''
+          }
+
+          <button type="submit">
+            SALVAR
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function renderCaptureScreen() {
+  const records = getCaptureRecords();
+  const progress = getCaptureProgress();
+  const search = captureSearchText.trim().toLowerCase();
+
+  const filteredRecords = records.filter((record) => {
+    const location = locationGroups
+      .flatMap((group) => group.locations)
+      .find((item) => item.id === record.locationId);
+
+    return location && (
+      location.name.toLowerCase().includes(search) ||
+      (record.pokemonName || '').toLowerCase().includes(search)
+    );
+  });
+
+  const sortedRecords = [...filteredRecords].sort((a, b) => {
+    const locationA = locationGroups
+      .flatMap((group) => group.locations)
+      .find((item) => item.id === a.locationId);
+  
+    const locationB = locationGroups
+      .flatMap((group) => group.locations)
+      .find((item) => item.id === b.locationId);
+  
+      return (locationA?.name || '').localeCompare(
+        locationB?.name || '',
+        'en',
+        { numeric: true }
+      );
+  });
+
+  const hasAvailableResults = locationGroups.some((group) =>
+  group.locations.some((location) =>
+    location.encounterAvailable &&
+    !records.some((record) => record.locationId === location.id) &&
+    location.name.toLowerCase().includes(search)
+  )
+);
+
+const hasSearchResults =
+  filteredRecords.length > 0 || hasAvailableResults;
+
+  return `
+    <section class="capture-page">
+    <div class="capture-search-section">
+      <input
+        id="capture-search"
+        type="search"
+        placeholder="Pesquisar rota, cidade, caverna..."
+        value="${captureSearchText}"
+        autocomplete="off"
+      >
+    </div>
+
+      <div class="capture-summary">
+        <h2>PROGRESSO DO NUZLOCKE</h2>
+
+        <div class="capture-progress-numbers">
+          <strong>${progress.used}</strong>
+          <span>de ${progress.total} áreas utilizadas</span>
+        </div>
+
+        <div class="capture-progress-bar">
+          <div style="width: ${progress.percentage}%"></div>
+        </div>
+
+        <div class="capture-stats">
+          <span>★ ${progress.captured} capturadas</span>
+          <span>✕ ${progress.missed} perdidas</span>
+          <span>${progress.remaining} disponíveis</span>
+        </div>
+      </div>
+
+      <section class="capture-section">
+        <div class="section-heading">
+          <h2>★ ÁREAS UTILIZADAS</h2>
+          <span>${progress.used} REGISTROS</span>
+        </div>
+
+        <div class="capture-list">
+          ${
+            sortedRecords.length
+              ? sortedRecords.map((record) => {
+                  const location = locationGroups
+                    .flatMap((group) => group.locations)
+                    .find((item) => item.id === record.locationId);
+
+                  if (!location) return '';                 
+                return `
+                <article class="capture-card used">
+                  <div class="capture-card-info">
+                    <strong>${location.name}</strong>
+
+                    ${
+                      record.result === 'captured'
+                        ? `
+                          <span class="capture-card-result">
+                            ★ ${record.pokemonName || 'Pokémon não informado'}
+                          </span>
+                        `
+                        : `
+                          <span class="capture-card-result missed">
+                            ✕ Encontro perdido
+                          </span>
+                        `
+                    }
+                  </div>
+
+                  <button class="capture-action-button" data-edit-capture="${location.id}">
+                    EDITAR
+                  </button>
+                </article>
+                `;
+
+                }).join('')
+                : search
+                ? hasSearchResults
+                  ? '<p class="empty">Nenhuma área utilizada corresponde à pesquisa.</p>'
+                  : ''
+                : '<p class="empty">Nenhuma área utilizada ainda.</p>'
+          }
+        </div>
+      </section>
+
+      ${locationGroups.map((group) => {
+        const availableLocations = group.locations.filter(
+          (location) =>
+            location.encounterAvailable &&
+            !records.some((record) => record.locationId === location.id) &&
+            location.name.toLowerCase().includes(search)
+        );
+
+        if (!availableLocations.length) return '';
+
+        return `
+          <section class="capture-section">
+            <div class="section-heading">
+              <h2>${group.name.toUpperCase()}</h2>
+              <span>${availableLocations.length} DISPONÍVEIS</span>
+            </div>
+
+            <div class="capture-list">
+              ${availableLocations.map((location) => `
+                <article class="capture-card">
+                  <strong>${location.name}</strong>
+
+                  <button class="capture-action-button" data-edit-capture="${location.id}">
+                    REGISTRAR
+                  </button>
+                </article>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      }).join('')}
+
+      ${
+        search && !hasSearchResults
+          ? '<p class="empty">Nenhuma localidade ou Pokémon encontrado.</p>'
+          : ''
+      }
+
+    </section>
+  `;
+}
+
+function renderCaptureView() {
+  app.innerHTML = `
+    <header class="top-header">
+      <div class="logo">
+        <span class="logo-icon">◉</span>
+        <div>
+          <h1>POKÉDEX</h1>
+          <small>KANTO REGION · 151 POKÉMON</small>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="go-pokedex" class="theme-toggle">
+          POKÉDEX
+        </button>
+
+        <button id="theme-toggle" class="theme-toggle">
+          ${currentTheme === 'classic' ? '🌸 Tema rosa' : '🔴 Tema clássico'}
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <div class="capture-page-heading">
+        <h2>REGISTRO DE CAPTURAS</h2>
+        <p>Controle os encontros da sua jornada em Kanto.</p>
+      </div>
+
+      ${renderCaptureScreen()}
+      ${renderCaptureForm()}
+    </main>
+  `;
+
+  
+document.querySelector('#go-pokedex').addEventListener('click', () => {
+  currentView = 'pokedex';
+  selectedCaptureLocation = null;
+  captureSearchText = '';
+  render();
+});
+
+const captureSearch = document.querySelector('#capture-search');
+
+captureSearch.addEventListener('input', () => {
+  const cursorPosition = captureSearch.selectionStart;
+
+  captureSearchText = captureSearch.value;
+  render();
+
+  const updatedSearch = document.querySelector('#capture-search');
+
+  updatedSearch.focus();
+  updatedSearch.setSelectionRange(cursorPosition, cursorPosition);
+});
+
+  document.querySelector('#theme-toggle').addEventListener('click', () => {
+    currentTheme = currentTheme === 'classic' ? 'pink' : 'classic';
+
+    localStorage.setItem('pokedex-theme', currentTheme);
+    document.documentElement.dataset.theme = currentTheme;
+
+    render();
+  });
+
+  document.querySelectorAll('[data-edit-capture]').forEach((button) => {
+    button.addEventListener('click', () => {
+      selectedCaptureLocation = button.dataset.editCapture;
+      render();
+    });
+  });
+
+  const captureForm = document.querySelector('#capture-form');
+
+  if (captureForm) {    
+    captureForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+
+      const formData = new FormData(captureForm);
+      const selectedName = String(formData.get('pokemonName')).trim();
+
+      if (selectedName === 'Perdeu encontro') {
+        saveCaptureRecord(selectedCaptureLocation, {
+          result: 'missed',
+        });
+      } else {
+        const pokemon = pokemonList.find(
+          (item) =>
+            item.name.toLowerCase() === selectedName.toLowerCase()
+        );
+
+        if (!pokemon) {
+          alert('Escolha um Pokémon da lista ou marque "Perdeu encontro".');
+          return;
+        }
+
+        saveCaptureRecord(selectedCaptureLocation, {
+          result: 'captured',
+          pokemonName:
+            pokemon.name.charAt(0).toUpperCase() +
+            pokemon.name.slice(1),
+        });
+      }
+
+      selectedCaptureLocation = null;
+      render();
+    });
+
+    document.querySelector('#cancel-capture').addEventListener('click', () => {
+      selectedCaptureLocation = null;
+      render();
+    });
+
+    const deleteButton = document.querySelector('#delete-capture');
+
+    if (deleteButton) {
+      deleteButton.addEventListener('click', () => {
+        removeCaptureRecord(selectedCaptureLocation);
+        selectedCaptureLocation = null;
+        render();
+      });
+    }
+  }
+}
+
 function render() {
+  if (currentView === 'captures') {
+    renderCaptureView();
+    return;
+  }
+
   const filtered = getFilteredPokemon();
 
   app.innerHTML = `
@@ -568,6 +1014,9 @@ function render() {
       </div>
       <div class="header-actions">
         <span class="generation">GENERATION III</span>
+        <button id="go-captures" class="theme-toggle">
+          CAPTURAS
+        </button>
 
         <button id="theme-toggle" class="theme-toggle">
           ${currentTheme === 'classic' ? '🌸 Tema rosa' : '🔴 Tema clássico'}
@@ -615,6 +1064,12 @@ function render() {
           : ''
       }
 
+      ${
+        !searchText.trim() && selectedTypes.length === 0
+          ? renderFavoriteCards()
+          : ''
+      }
+
       <section class="pokemon-section">
         <div class="section-heading">
           <h2>POKÉMON DE KANTO</h2>
@@ -642,7 +1097,7 @@ function render() {
     input.focus();
     input.setSelectionRange(position, position);
   });
-
+  
   document.querySelectorAll('[data-type]').forEach((button) => {
     button.addEventListener('click', () => {
       const type = button.dataset.type;
@@ -672,14 +1127,33 @@ function render() {
     render();
   });
 
+  document.querySelector('#go-captures').addEventListener('click', () => {
+    currentView = 'captures';
+    selectedCaptureLocation = null;
+    render();
+  });
+
   document.querySelectorAll('[data-pokemon]').forEach((button) => {
-    button.addEventListener('click', () => {
+    button.addEventListener('click', (event) => {
+      const favoriteButton = event.target.closest('[data-favorite]');
+
+      if (favoriteButton) {
+        event.preventDefault();
+        event.stopPropagation();
+
+        toggleFavorite(Number(favoriteButton.dataset.favorite));
+        render();
+        return;
+      }
+
       selectedPokemon = pokemonList.find(
         (p) => p.id === Number(button.dataset.pokemon)
       );
+
       render();
     });
   });
+
 
   const closeButton = document.querySelector('#close-modal');
 
@@ -739,11 +1213,3 @@ async function start() {
 }
 
 start();
-
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`)
-      .then(() => console.log('Pokédex preparada para uso offline.'))
-      .catch((error) => console.error('Erro ao registrar Service Worker:', error));
-  });
-}
